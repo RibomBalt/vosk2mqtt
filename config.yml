@@ -1,0 +1,45 @@
+model:
+  kws:
+    type: vosk
+    name: "vosk-model-small-cn-0.22"
+    model_dir: "${HOME}/.cache/vosk"
+    keywords:
+      - "树莓派"
+      - "说没派"
+      - "说门派"
+      - "是委派"
+      - "小派"
+      - "小拍"
+    sample_rate: 16000
+    device: 0
+    detect_sound: "assets/detect.wav"
+  
+
+command:
+  - type: kws
+    keywords: 
+      - "开空调"
+      - "打开空调"
+    action: 
+      type: mqtt
+      topic: "ha/lehu/AC"
+      payload: "on"
+      
+  - type: kws
+    keywords: 
+      - "关空调"
+      - "关闭空调"
+    action: 
+      type: mqtt
+      topic: "ha/lehu/AC"
+      payload: "off"
+
+
+mqtt:
+  host: ${MQTT_HOST}
+  port: ${MQTT_PORT}
+  username: ${MQTT_USERNAME}
+  password: ${MQTT_PASSWORD}
+
+
+

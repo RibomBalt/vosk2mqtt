@@ -6,7 +6,14 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "edge-tts>=7.2.8",
+    "numpy>=2.4.6",
+    "paho-mqtt>=2.1.0",
     "pyaudio>=0.2.14",
+    "pydantic>=2.13.4",
+    "pypinyin>=0.55.0",
+    "python-dotenv>=1.2.2",
+    "pyyaml>=6.0.3",
+    "sounddevice>=0.5.5",
     "vosk>=0.3.45",
 ]
 
@@ -15,3 +22,12 @@ porcupine = [
     "pvporcupine>=4.0.1",
     "pvporcupinedemo>=4.0.1",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+]
+
+[tool.setuptools]
+packages = ["kws"]
+package-dir = {"" = "src"}

@@ -2,7 +2,6 @@ import json
 import pyaudio
 import os
 from vosk import Model, KaldiRecognizer
-
 # ------------------------------------------------------------------
 # 关键词触发时的打印函数（独立封装）
 # keyword: 匹配到的具体关键词
