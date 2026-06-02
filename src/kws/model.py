@@ -1,5 +1,6 @@
 from pydantic import BaseModel
 from typing import Literal, Protocol, TypeVar
+import multiprocessing as mp
 
 
 # ======================================
@@ -49,7 +50,7 @@ class AppConfig(BaseModel):
 
 
 class VoskAudioMessage(BaseModel):
-    type: Literal["audio"]
+    type: Literal["audio"] = "audio"
     data: bytes
 
 
@@ -73,7 +74,7 @@ class VoskResultMessage(BaseModel):
 
 
 class VoskConfigMessage(BaseModel):
-    type: Literal["config"]
+    type: Literal["config"] = "config"
     # If keywords, then do keyword spotting, otherwise do continuous recognition
     keywords: list[str] | None = None
     # if timeout is None, then wait indefinitely for a result, otherwise wait for the specified time in seconds, and response
@@ -81,7 +82,7 @@ class VoskConfigMessage(BaseModel):
 
 
 class VoskStopMessage(BaseModel):
-    type: Literal["stop"]
+    type: Literal["stop"] = "stop"
 
 
 VoskMessage = VoskAudioMessage | VoskResultMessage | VoskConfigMessage | VoskStopMessage
@@ -91,3 +92,13 @@ class QueueProtocol[T](Protocol):
     def put(self, item: T, block=True, timeout=None) -> None: ...
 
     def get(self, block=True, timeout=None) -> T: ...
+
+class MPQueue(QueueProtocol[VoskMessage]):
+    def __init__(self, maxsize=0):
+        self.queue = mp.Queue(maxsize=maxsize)
+
+    def put(self, item: VoskMessage, block=True, timeout=None) -> None:
+        self.queue.put(item, block=block, timeout=timeout)
+
+    def get(self, block=True, timeout=None) -> VoskMessage:
+        return self.queue.get(block=block, timeout=timeout)

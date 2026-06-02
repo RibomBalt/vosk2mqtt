@@ -7,6 +7,8 @@ from .model import (
     VoskResultMessage,
     VoskMessage,
     KWSCommandConfig,
+    VoskConfig,
+    VoskConfigMessage,
 )
 from .vosk import main as vosk_main
 from queue import Queue, Empty
@@ -14,6 +16,7 @@ from enum import Enum
 from .mqtt import MQTTPublishThread
 from pypinyin import lazy_pinyin, Style
 from functools import lru_cache
+from typing import Sequence
 
 logger = get_logger(__name__)
 
@@ -35,21 +38,30 @@ class VoskState(int, Enum):
 
 
 class VoskStateMachine:
-    state: VoskState
+    """ """
+
+    _state: VoskState
     buffer: str
-    detecting_keywords: list[str]
     actions: dict[str, KWSCommandConfig]
     current_action: KWSCommandConfig | None
+    kws_config: VoskConfig
+    # 状态切换时需要通过输入队列发送配置消息，因此需要传入
+    # 可能同时有从状态机线程
+    # 这里输入是针对vosk_queue的
+    input_queue: QueueProtocol[VoskMessage]
 
-    def __init__(self):
-        self.state = VoskState.DETECTING
+    def __init__(self, input_queue: QueueProtocol[VoskMessage]):
+        """
+        初始化状态机
+        """
+        self._state = VoskState.DETECTING
         # buffer for pinyin text, to match keywords and commands
         self.buffer = ""
-
-        self.detecting_keywords = APP_CONFIG.model.get("kws", {}).keywords or []
-        if not self.detecting_keywords:
-            logger.warning("未配置关键词列表，使用默认关键词“小派小派、你好小派")
-            self.detecting_keywords = ["小派小派", "你好小派"]
+        kws_config = APP_CONFIG.model.get("kws", None)
+        if kws_config is None:
+            raise ValueError("未在配置中找到 'kws' 模型，请检查 config.yml")
+        self.kws_config = kws_config
+        self.input_queue = input_queue
 
         self.actions = {}
         for command in APP_CONFIG.command:
@@ -59,6 +71,45 @@ class VoskStateMachine:
 
         self.current_action = None
 
+    @property
+    def state(self):
+        return self._state
+
+    @state.setter
+    def state(self, new_state: VoskState):
+        logger.debug(f"状态切换: {self._state} -> {new_state}")
+        self._state = new_state
+        self.buffer = ""
+
+        match new_state:
+            case VoskState.DETECTING:
+                # 切换到检测状态时，更新识别进程的关键词列表
+                config_msg = VoskConfigMessage(
+                    type="config",
+                    keywords=list(self.kws_config.keywords),
+                    timeout=None,
+                )
+            case VoskState.KEYWORD_ACTION:
+                # 切换到关键词动作状态时，更新识别进程的关键词列表
+                config_msg = VoskConfigMessage(
+                    type="config",
+                    keywords=list(self.actions.keys()),
+                    timeout=None,
+                )
+            case VoskState.CONTINUOUS_RECOGNITION:
+                # TODO 目前未明确连续识别行为
+                logger.warning("连续识别状态暂时没有实现")
+                config_msg = VoskConfigMessage(
+                    type="config",
+                    keywords=None,  # 连续识别不限制关键词
+                    timeout=10,
+                )
+            case _:
+                logger.error(f"未知状态: {new_state}")
+
+        # 发送配置更新消息给识别进程
+        self.input_queue.put(config_msg)
+
     def action(self):
         """ """
 
@@ -66,20 +117,18 @@ class VoskStateMachine:
         match self.state:
             #
             case VoskState.DETECTING:
-                matched_kw = self.check_match(self.detecting_keywords)
+                matched_kw = self.check_match(self.kws_config.keywords)
                 if matched_kw:
                     logger.info(f"检测到关键词: {matched_kw}")
                     PlaySoundThread(
-                        APP_CONFIG.model.get("kws", {}).detect_sound
-                        or "assets/detect.wav"
+                        self.kws_config.detect_sound or "assets/detect.wav"
                     ).start()
                     self.state = VoskState.KEYWORD_ACTION
-                    self.buffer = ""  # 清空缓冲区，准备执行动作
                 else:
                     logger.debug(f"未检测到关键词，当前缓冲区: {self.buffer}")
 
             case VoskState.KEYWORD_ACTION:
-                matched_kw = self.check_match(self.actions.keys())
+                matched_kw = self.check_match(list(self.actions.keys()))
                 if matched_kw:
                     logger.info(f"执行关键词动作: {matched_kw}")
                     self.current_action = self.actions.get(matched_kw, None)
@@ -89,7 +138,6 @@ class VoskStateMachine:
                         mqtt_thread.start()
                         # 动作执行完毕，回到检测状态
                         self.state = VoskState.DETECTING
-                        self.buffer = ""  # 清空缓冲区，准备下一次检测
                 else:
                     logger.debug(f"未找到匹配的关键词动作: {self.buffer}")
 
@@ -98,7 +146,6 @@ class VoskStateMachine:
                 pass
                 logger.warning("连续识别状态未实现，暂时回到检测状态")
                 self.state = VoskState.DETECTING
-                self.buffer = ""  # 清空缓冲区，准备下一次检测
 
     def rotate_buffer(self, max_size=500):
         """限制缓冲区长度，防止无限增长"""
@@ -107,8 +154,8 @@ class VoskStateMachine:
 
     def push_result(self, result: VoskResultMessage, rotate_buffer_size=500):
         """将识别结果推送到状态机"""
-        if result is not None and result.text:
-            clean_result = result.text.strip().replace(" ", "")
+        if result is not None and result.result.text:
+            clean_result = result.result.text.strip().replace(" ", "")
             # 转换为不带声调拼音，增加匹配概率
             clean_result = get_pinyin(clean_result)
 
@@ -116,7 +163,7 @@ class VoskStateMachine:
             self.rotate_buffer(max_size=rotate_buffer_size)
             self.action()
 
-    def check_match(self, keywords: list[str]):
+    def check_match(self, keywords: Sequence[str]):
         """检查缓冲区是否包含指定的关键词"""
         for kw in keywords:
             pinyin_kw = get_pinyin(kw)
@@ -126,24 +173,33 @@ class VoskStateMachine:
 
 
 class VoskThread(threading.Thread):
-    output_queue: QueueProtocol[VoskResultMessage] | None
-    input_queue: QueueProtocol[VoskMessage] | None
+    output_queue: QueueProtocol[VoskMessage]
+    input_queue: QueueProtocol[VoskMessage]
 
     def __init__(self, output_queue=None, input_queue=None):
         super().__init__()
+        if output_queue is None:
+            output_queue = Queue(maxsize=100)
+        if input_queue is None:
+            input_queue = Queue(maxsize=100)
+
         self.output_queue = output_queue
         self.input_queue = input_queue
-        self.state = VoskState.DETECTING
 
     def run(self):
-        vosk_main(
-            output_queue=self.output_queue,
-            input_queue=self.input_queue,
-        )
+        try:
+            vosk_main(
+                output_queue=self.output_queue,
+                input_queue=self.input_queue,
+            )
+        except KeyboardInterrupt:
+            logger.info("Vosk 线程收到停止信号，正在退出...")
+            self.stop()
 
     def stop(self):
         # 这里可以实现停止线程的逻辑，例如设置一个标志位
         if self.input_queue is not None:
+            logger.debug("[主线程] 向vosk调度线程发送停止信号")
             self.input_queue.put(VoskStopMessage(type="stop"))  # 发送停止信号
 
 
@@ -153,21 +209,27 @@ def main():
         output_queue=Queue(maxsize=100),
     )
     vosk_thread.start()
-    logger.info("Vosk 识别线程已启动，开始监听音频输入...")
-    state_machine = VoskStateMachine()
-    logger.info("Vosk 状态机已启动，开始处理识别结果...")
+    logger.info("[主线程] Vosk 识别线程已启动，开始监听音频输入...")
+    state_machine = VoskStateMachine(input_queue=vosk_thread.input_queue)
+    logger.info("[主线程] 状态机已初始化，等待识别结果...")
 
     try:
         while True:
             # 这里可以实现主线程的逻辑，例如处理识别结果
             try:
                 result = vosk_thread.output_queue.get(block=True, timeout=1)
-                state_machine.push_result(result)
+
+                if result.type == "result":
+                    state_machine.push_result(result)
+                elif result.type == "stop":
+                    logger.info("[主线程] Vosk 线程已请求停止，正在退出...")
+                    break
+
             except Empty:
                 continue
 
     except KeyboardInterrupt:
-        logger.info("收到 Ctrl+C，停止监听...")
+        logger.info("[主线程] 收到 Ctrl+C，停止监听...")
     finally:
         vosk_thread.stop()
         vosk_thread.join()

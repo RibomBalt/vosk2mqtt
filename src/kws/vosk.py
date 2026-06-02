@@ -1,4 +1,4 @@
-from .utils import get_logger
+from .utils import get_logger, calculate_dB, get_noise_sample, reduce_noise
 from .config import APP_CONFIG
 from .model import (
     VoskMessage,
@@ -8,6 +8,7 @@ from .model import (
     VoskAudioMessage,
     VoskResult,
     QueueProtocol,
+    MPQueue,
 )
 import vosk
 import multiprocessing as mp
@@ -18,33 +19,66 @@ import json
 import numpy as np
 from pathlib import Path
 import pyaudio
-from typing import Protocol
+from typing import Protocol, Sequence
+from .mqtt import debug_push_mic_db
+import logging
+import queue
+
 
 logger = get_logger(__name__)
 
 
+def keyword_to_grammar(keyword: str) -> str:
+    ""
+    return " ".join(
+        list(keyword)
+    )  # 将关键词拆分成单个字符，并用空格连接，形成 Vosk 语法格式
+
+
+def keywords_to_grammar(keywords: Sequence[str]) -> str:
+    result = list(keyword_to_grammar(kw) for kw in keywords) + [
+        "[unk]"
+    ]  # 添加 [unk] 以允许识别其他非关键词的输入
+    return json.dumps(result, ensure_ascii=False)  # Vosk 语法需要 JSON 格式的字符串列表
+
+
 # ========== 识别子进程函数 ==========
 def recognizer_worker(
-    audio_queue: QueueProtocol[VoskAudioMessage],
-    result_queue: QueueProtocol[VoskResultMessage],
+    audio_queue: QueueProtocol[VoskMessage],
+    result_queue: QueueProtocol[VoskMessage],
     model_path: str,
     sample_rate: int = 16000,
+    detecting_keywords: Sequence[str] | None = None,
 ):
     """
     运行在独立进程中，负责加载模型并持续识别音频。
     audio_queue: 接收主进程发来的音频数据（bytes）
     result_queue: 返回识别结果（连续文本）
+    detecting_keywords: 需要检测的关键词列表
     """
-    try:
-        model = vosk.Model(model_path)
-        rec = vosk.KaldiRecognizer(model, sample_rate)
-        rec.SetWords(True)  # 可选：获取带时间戳的单词级结果
-    except Exception as e:
-        result_queue.put({"error": f"模型加载失败: {e}"})
-        return
-    logger.info(f"[识别进程] 已启动，模型: {model_path}")
+    if detecting_keywords is None:
+        logger.warning("[识别进程] 未指定 detecting_keywords，默认")
+        detecting_keywords = ["小派", "树莓派"]
 
     try:
+        model = vosk.Model(model_path)
+        rec = vosk.KaldiRecognizer(
+            model, sample_rate, keywords_to_grammar(detecting_keywords)
+        )
+        rec.SetWords(True)  # 可选：获取带时间戳的单词级结果
+    except Exception as e:
+        # TODO 发送报错消息？
+        result_queue.put(VoskStopMessage(type="stop"))  # 发送终止信号
+        logger.error(f"[识别进程] 初始化失败: {e}")
+        return
+    logger.info(
+        f"[识别进程] 已启动，模型: {model_path}; 关键词列表：{detecting_keywords}"
+    )
+
+    try:
+        noise_buffer = bytearray()
+        # TODO write this into config
+        MAX_NOISE_BUFFER_SIZE = sample_rate * 2 * 5  # 5秒的单声道16bit音频
         while True:
             msg: VoskMessage = audio_queue.get()  # 阻塞等待音频数据
             match msg.type:
@@ -57,16 +91,26 @@ def recognizer_worker(
                     if data is None:
                         logger.warning("[识别进程] 收到空音频数据，跳过")
                         continue
+
+                    if len(noise_buffer) > 0:
+                        # 进行降噪处理
+                        data = reduce_noise(
+                            data, get_noise_sample(noise_buffer), rate=sample_rate
+                        )
                     # Vosk 识别：每次输入一个音频块
                     if rec.AcceptWaveform(data):
                         # 完整的一句话识别结束
-                        result = rec.Result()  # JSON 字符串
-                        result_queue.put(
-                            VoskResultMessage(
-                                type="result",
-                                result=VoskResult.model_validate_json(result),
-                            )
+                        result = VoskResultMessage(
+                            type="result",
+                            result=VoskResult.model_validate_json(rec.Result()),
                         )
+                        if result.result.text:
+                            result_queue.put(result)
+                        else:
+                            # TODO noise sample buffer not always required
+                            noise_buffer.extend(data)
+                            if len(noise_buffer) > MAX_NOISE_BUFFER_SIZE:
+                                noise_buffer = noise_buffer[-MAX_NOISE_BUFFER_SIZE:]
                     else:
                         # 部分（中间）结果，如需要实时显示可推送
                         partial = rec.PartialResult()
@@ -74,7 +118,21 @@ def recognizer_worker(
                         # result_queue.put(partial)
                 case "config":
                     # 收到配置更新消息（可选扩展）
-                    pass
+                    if msg.keywords is not None:
+                        logger.info(f"[识别进程] 更新关键词列表: {msg.keywords}")
+
+                        # NOTE: ERROR (VoskAPI:SetGrm():recognizer.cc:235) Can't add speaker model to already running recognizer
+                        # rec.SetGrammar(keywords_to_grammar(msg.keywords))
+                        del rec
+                        rec = vosk.KaldiRecognizer(
+                            model, sample_rate, keywords_to_grammar(msg.keywords)
+                        )  # 重新创建识别器以更新语法
+                        rec.SetWords(True)
+
+                    if msg.timeout is not None:
+                        logger.info(f"[识别进程] 更新超时时间: {msg.timeout}秒")
+                        # TODO 实现超时机制
+                        pass
                 case _:
                     logger.warning(f"[识别进程] 收到未知消息类型: {msg.type}")
                     continue
@@ -101,12 +159,26 @@ class VoskRecognizer:
     用 get_result() 非阻塞获取结果。
     """
 
+    # 外部输入队列，可能是音频数据、配置信息、停止信号
+    audio_queue: QueueProtocol[VoskMessage]
+    # 结果传输队列，结果信息、停止信号（如内部发生错误）
+    result_queue: QueueProtocol[VoskMessage]
+
     def __init__(self, model_path, sample_rate=16000):
-        self.audio_queue = mp.Queue(maxsize=100)  # 限制队列大小防止内存暴涨
-        self.result_queue = mp.Queue(maxsize=100)
+        self.audio_queue = MPQueue(maxsize=100)  # 限制队列大小防止内存暴涨
+        self.result_queue = MPQueue(maxsize=100)
+        kws_config = APP_CONFIG.model.get("kws", None)
+        if kws_config is None:
+            raise ValueError("未在配置中找到 'kws' 模型，请检查 config.yml")
         self.process = mp.Process(
             target=recognizer_worker,
-            args=(self.audio_queue, self.result_queue, model_path, sample_rate),
+            args=(
+                self.audio_queue,
+                self.result_queue,
+                model_path,
+                sample_rate,
+                kws_config.keywords,
+            ),
             daemon=True,  # 主进程退出时子进程自动结束
         )
         self.process.start()
@@ -114,7 +186,14 @@ class VoskRecognizer:
     def feed(self, audio_data: bytes):
         """主进程调用：送入音频块（非阻塞）"""
         if not self.process.is_alive():
-            raise RuntimeError("识别进程已终止")
+            logger.warning("[主进程] feed: 识别进程已终止")
+            return
+        # 计算音频分贝值并记录（可选）
+        audio_dB = calculate_dB(audio_data)
+        # logger.debug(f"[音频分贝] {audio_dB:.2f} dB")
+        if logger.level <= logging.DEBUG:
+            debug_push_mic_db(audio_dB)
+        # 非阻塞送入音频数据，若队列满则丢弃当前块并记录警告
         self.audio_queue.put(
             VoskAudioMessage(type="audio", data=audio_data), timeout=1
         )  # timeout 防止队列满时永久阻塞
@@ -127,7 +206,7 @@ class VoskRecognizer:
         """
         try:
             raw: VoskMessage = self.result_queue.get(block=block, timeout=timeout)
-        except mp.queues.Empty:
+        except queue.Empty:
             return None
 
         if raw.type == "result":
@@ -143,7 +222,7 @@ class VoskRecognizer:
                 self.audio_queue.put(
                     VoskStopMessage(type="stop"), timeout=2
                 )  # 发送终止信号
-            except mp.queues.Full:
+            except queue.Full:
                 pass
             self.process.join(timeout=join_timeout)
             if self.process.is_alive():
@@ -161,7 +240,7 @@ class VoskRecognizer:
 
 def main(
     use_audio_bytes: bytes | None = None,
-    output_queue: QueueProtocol[VoskResultMessage] | None = None,
+    output_queue: QueueProtocol[VoskMessage] | None = None,
     input_queue: QueueProtocol[VoskMessage] | None = None,
 ):
     """
@@ -175,18 +254,18 @@ def main(
         return
     MODEL_PATH = (Path(kws_config.model_dir) / Path(kws_config.name)).as_posix()
 
-    logger.info("初始化异步 Vosk 识别器...")
+    logger.info("[vosk调度线程] 初始化异步 Vosk 识别器...")
     recognizer = VoskRecognizer(MODEL_PATH, sample_rate=kws_config.sample_rate)
 
     if use_audio_bytes is not None:
         # 测试模式：直接送入传入的音频数据
-        logger.info("使用传入的音频数据进行测试...")
+        logger.info("[vosk调度线程] 使用传入的音频数据进行测试...")
         recognizer.feed(use_audio_bytes)
         time.sleep(0.5)  # 等待识别结果
         result = recognizer.get_result(block=True, timeout=2)
         logger.info(f"[测试结果] {result}")
-        if output_queue is not None:
-            output_queue.put(result)
+        if output_queue is not None and result is not None:
+            output_queue.put(VoskResultMessage(type="result", result=result))
         recognizer.stop()
         return
 
@@ -198,34 +277,42 @@ def main(
         input=True,
         frames_per_buffer=8000,
     )
-    logger.info("开始监听麦克风音频，按 Ctrl+C 停止...")
+    logger.info("[vosk调度线程] 开始监听麦克风音频，按 Ctrl+C 停止...")
     try:
         while True:
             if input_queue is not None:
                 # 检查是否有停止信号
                 try:
-                    msg: VoskMessage = input_queue.get(block=False)
+                    msg = input_queue.get(block=False)
                     if msg.type == "stop":
-                        logger.info("[主进程] 收到停止信号，退出监听")
+                        logger.info("[vosk调度线程] 收到停止信号，退出监听")
+                        recognizer.stop()
                         break
-                except mp.queues.Empty:
+                    elif msg.type == "config":
+                        recognizer.audio_queue.put(msg)  # 转发给识别进程
+                        pass
+                except queue.Empty:
                     pass
+            # read from audio stream buffer
+            # TODO timeout参数可能是在这里设置的
             data = audio_stream.read(4000, exception_on_overflow=False)
             if len(data) == 0:
                 continue
+
             recognizer.feed(data)
             # 非阻塞获取结果
             result = recognizer.get_result(block=False)
             if result is not None:
                 logger.debug(f"[识别结果] {result}")
                 if output_queue is not None:
-                    output_queue.put(result)
+                    output_queue.put(VoskResultMessage(type="result", result=result))
     except KeyboardInterrupt:
-        logger.info("收到 Ctrl+C，停止监听...")
+        logger.info("[vosk调度线程] 收到 Ctrl+C，停止监听...")
     finally:
         audio_stream.stop_stream()
         audio_stream.close()
         pyaudio_instance.terminate()
+        logger.debug("[vosk调度线程] PyAudio 资源已清理")
         recognizer.stop()
 
     # 查看是否有残留结果
@@ -234,8 +321,8 @@ def main(
         if result is None:
             break
         logger.debug(f"[残留结果] {result}")
-        if output_queue is not None:
-            output_queue.put(result)
+        if output_queue is not None and result is not None:
+            output_queue.put(VoskResultMessage(type="result", result=result))
     logger.info("主进程结束。")
 
 
