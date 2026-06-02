@@ -155,15 +155,33 @@ def file_cache(db_path=DB_CACHE_PATH):
 # ======================================
 
 
+def find_audio_device_index(
+    pyaudio_instance: pyaudio.PyAudio, target_name: str
+) -> int | None:
+    """查找指定名称的音频输入设备索引"""
+    for i in range(pyaudio_instance.get_device_count()):
+        device_info = pyaudio_instance.get_device_info_by_index(i)
+        if (
+            target_name in device_info.get("name", "")
+            and device_info.get("maxInputChannels", 0) > 0
+        ):
+            return i
+    return None
+
+
 @contextmanager
 def sound_output_stream(wf: wave.Wave_read, CHUNK=1024):
     """上下文管理器，简化音频输出流的创建和清理"""
     pyaudio_instance = pyaudio.PyAudio()
+    pulse_index = find_audio_device_index(pyaudio_instance, "pulse")
+    if pulse_index is None:
+        logger.warning("[vosk调度线程] 未找到包含 'pulse' 的音频输入设备，使用默认设备")
     stream = pyaudio_instance.open(
         format=pyaudio_instance.get_format_from_width(wf.getsampwidth()),
         channels=wf.getnchannels(),
         rate=wf.getframerate(),
         output=True,
+        output_device_index=pulse_index,  # None 会使用默认设备
     )
     try:
         yield stream

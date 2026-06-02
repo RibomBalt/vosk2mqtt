@@ -1,4 +1,10 @@
-from .utils import get_logger, calculate_dB, get_noise_sample, reduce_noise
+from .utils import (
+    get_logger,
+    calculate_dB,
+    get_noise_sample,
+    reduce_noise,
+    find_audio_device_index,
+)
 from .config import APP_CONFIG
 from .model import (
     VoskMessage,
@@ -270,12 +276,17 @@ def main(
         return
 
     pyaudio_instance = pyaudio.PyAudio()
+    pulse_index = find_audio_device_index(pyaudio_instance, "pulse")
+    if pulse_index is None:
+        logger.warning("[vosk调度线程] 未找到包含 'pulse' 的音频输入设备，使用默认设备")
+
     audio_stream = pyaudio_instance.open(
         format=pyaudio.paInt16,
         channels=1,
         rate=kws_config.sample_rate,
         input=True,
         frames_per_buffer=8000,
+        input_device_index=pulse_index,  # None 会使用默认设备
     )
     logger.info("[vosk调度线程] 开始监听麦克风音频，按 Ctrl+C 停止...")
     try:
