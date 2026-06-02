@@ -1,4 +1,4 @@
-from kws.utils import calculate_dB, play_sound
+from kws.utils import calculate_dB, StaticSoundThread, tts, AsyncToSyncIterator
 import numpy as np
 import pytest
 from io import BytesIO
@@ -21,11 +21,33 @@ def test_calculate_db(sine_wave):
     print(f"Calculated dB for 440Hz sine wave: {db:.2f} dB")
 
 
+async def example_async_generator():
+    for i in range(5):
+        yield i
+
+
+def test_async_generator_to_sync():
+    # Note that input is not AsyncGenerator but Callable[..., AsyncGenerator]
+    # Don't add parentheses
+    sync_iter = AsyncToSyncIterator(example_async_generator)
+    items = list(sync_iter)
+    assert all(a == b for a, b in zip(items, range(5)))
+
+
 def test_play_sound():
     """测试播放声音功能，确保不会抛出异常
     TODO: play_sound requires .wav file
     """
     try:
-        play_sound("assets/detect.wav")
+        StaticSoundThread("assets/detect.wav").start()
     except Exception as e:
         pytest.fail(f"play_sound raised an exception: {e}")
+
+
+def test_tts():
+    text = "这是一个测试。"
+    audio_data = tts(text)
+    assert isinstance(audio_data, bytes)
+    print(
+        f"Generated TTS audio data: {audio_data.hex(' ')[:100]}... (total {len(audio_data)} bytes)"
+    )

@@ -24,6 +24,8 @@ command:
       type: mqtt
       topic: "ha/lehu/AC"
       payload: "on"
+      response: 
+        - "好的，空调已打开。"
       
   - type: kws
     keywords: 
@@ -33,6 +35,8 @@ command:
       type: mqtt
       topic: "ha/lehu/AC"
       payload: "off"
+      response: 
+        - "好的，空调已关闭。"
 
 
 mqtt:
@@ -42,4 +46,4 @@ mqtt:
   password: ${MQTT_PASSWORD}
 
 
-
+shelve_cache: "${HOME}/.cache/voice-to-mqtt/shelve_cache.db"

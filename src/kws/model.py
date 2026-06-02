@@ -20,6 +20,9 @@ class MQTTActionConfig(BaseModel):
     type: Literal["mqtt"] = "mqtt"
     topic: str
     payload: str
+    response: list[str] | None = (
+        None  # 可选的响应文本列表，识别到关键词后会通过 TTS 播报
+    )
 
 
 ActionConfig = MQTTActionConfig  # 目前仅支持 MQTT 动作，后续可扩展
@@ -42,6 +45,7 @@ class AppConfig(BaseModel):
     model: dict[str, VoskConfig]
     command: list[KWSCommandConfig]
     mqtt: MQTTConfig
+    shelve_cache: str
 
 
 # ======================================
@@ -92,6 +96,7 @@ class QueueProtocol[T](Protocol):
     def put(self, item: T, block=True, timeout=None) -> None: ...
 
     def get(self, block=True, timeout=None) -> T: ...
+
 
 class MPQueue(QueueProtocol[VoskMessage]):
     def __init__(self, maxsize=0):

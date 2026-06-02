@@ -1,6 +1,6 @@
 import threading
 from .config import APP_CONFIG
-from .utils import get_logger, PlaySoundThread
+from .utils import get_logger, StaticSoundThread, TTSPlayThread
 from .model import (
     VoskStopMessage,
     QueueProtocol,
@@ -43,7 +43,7 @@ class VoskStateMachine:
     _state: VoskState
     buffer: str
     actions: dict[str, KWSCommandConfig]
-    current_action: KWSCommandConfig | None
+    current_command: KWSCommandConfig | None
     kws_config: VoskConfig
     # 状态切换时需要通过输入队列发送配置消息，因此需要传入
     # 可能同时有从状态机线程
@@ -69,7 +69,7 @@ class VoskStateMachine:
                 for kw in command.keywords:
                     self.actions[kw] = command
 
-        self.current_action = None
+        self.current_command = None
 
     @property
     def state(self):
@@ -120,7 +120,7 @@ class VoskStateMachine:
                 matched_kw = self.check_match(self.kws_config.keywords)
                 if matched_kw:
                     logger.info(f"检测到关键词: {matched_kw}")
-                    PlaySoundThread(
+                    StaticSoundThread(
                         self.kws_config.detect_sound or "assets/detect.wav"
                     ).start()
                     self.state = VoskState.KEYWORD_ACTION
@@ -131,11 +131,13 @@ class VoskStateMachine:
                 matched_kw = self.check_match(list(self.actions.keys()))
                 if matched_kw:
                     logger.info(f"执行关键词动作: {matched_kw}")
-                    self.current_action = self.actions.get(matched_kw, None)
-                    if self.current_action is not None:
+                    self.current_command = self.actions.get(matched_kw, None)
+                    if self.current_command is not None:
                         # 执行动作
-                        mqtt_thread = MQTTPublishThread(self.current_action.action)
+                        mqtt_thread = MQTTPublishThread(self.current_command.action)
                         mqtt_thread.start()
+                        if self.current_command.action.response:
+                            TTSPlayThread(*self.current_command.action.response).start()
                         # 动作执行完毕，回到检测状态
                         self.state = VoskState.DETECTING
                 else:
