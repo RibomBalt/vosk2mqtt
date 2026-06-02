@@ -18,6 +18,10 @@ dependencies = [
     "vosk>=0.3.45",
 ]
 
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
 [project.optional-dependencies]
 porcupine = [
     "pvporcupine>=4.0.1",
