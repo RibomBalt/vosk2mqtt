@@ -6,6 +6,7 @@ from .model import (
     QueueProtocol,
     VoskResultMessage,
     VoskMessage,
+    VoskState,
     KWSCommandConfig,
     VoskConfig,
     VoskConfigMessage,
@@ -17,6 +18,7 @@ from .mqtt import MQTTPublishThread
 from pypinyin import lazy_pinyin, Style
 from functools import lru_cache
 from typing import Sequence
+import time
 
 logger = get_logger(__name__)
 
@@ -27,20 +29,11 @@ def get_pinyin(text: str) -> str:
     return ",".join(lazy_pinyin(text, style=Style.NORMAL, strict=False))
 
 
-class VoskState(int, Enum):
-    """状态机较简单，暂时不上设计模式
-    首先是检测关键词。然后必然进入关键词动作状态。根据动作选择特定分支，可能回到检测关键词状态，或者进入连续识别状态。连续识别状态结束后，回到检测关键词状态。
-    """
-
-    DETECTING = 1
-    KEYWORD_ACTION = 2
-    CONTINUOUS_RECOGNITION = 3
-
-
 class VoskStateMachine:
     """ """
 
     _state: VoskState
+    last_state_change_time: float
     buffer: str
     actions: dict[str, KWSCommandConfig]
     current_command: KWSCommandConfig | None
@@ -55,6 +48,7 @@ class VoskStateMachine:
         初始化状态机
         """
         self._state = VoskState.DETECTING
+        self.last_state_change_time = time.time()
         # buffer for pinyin text, to match keywords and commands
         self.buffer = ""
         kws_config = APP_CONFIG.model.get("kws", None)
@@ -94,7 +88,7 @@ class VoskStateMachine:
                 config_msg = VoskConfigMessage(
                     type="config",
                     keywords=list(self.actions.keys()),
-                    timeout=None,
+                    timeout=self.kws_config.command_timeout,
                 )
             case VoskState.CONTINUOUS_RECOGNITION:
                 # TODO 目前未明确连续识别行为
@@ -102,12 +96,14 @@ class VoskStateMachine:
                 config_msg = VoskConfigMessage(
                     type="config",
                     keywords=None,  # 连续识别不限制关键词
-                    timeout=10,
+                    timeout=self.kws_config.command_timeout,
                 )
             case _:
                 logger.error(f"未知状态: {new_state}")
+                return
 
         # 发送配置更新消息给识别进程
+        self.last_state_change_time = time.time()
         self.input_queue.put(config_msg)
 
     def action(self):
@@ -132,14 +128,35 @@ class VoskStateMachine:
                 if matched_kw:
                     logger.info(f"执行关键词动作: {matched_kw}")
                     self.current_command = self.actions.get(matched_kw, None)
-                    if self.current_command is not None:
-                        # 执行动作
-                        mqtt_thread = MQTTPublishThread(self.current_command.action)
-                        mqtt_thread.start()
-                        if self.current_command.action.response:
-                            TTSPlayThread(*self.current_command.action.response).start()
+                    if self.current_command is None:
+                        # Shouldn't reach
+                        # 理论上self.check_match保证了matched_kw一定在self.actions中，但这里还是加个保护
+                        logger.warning(f"未找到匹配的命令配置: {matched_kw}")
+
+                    # sound effects / tts response for matched command
+                    if self.current_command.action.sound:
+                        StaticSoundThread(self.current_command.action.sound).start()
+                    if self.current_command.action.response:
+                        TTSPlayThread(*self.current_command.action.response).start()
+
+                    # 执行动作
+                    if self.current_command.action.type == "mqtt":
+                        MQTTPublishThread(self.current_command.action).start()
+
                         # 动作执行完毕，回到检测状态
                         self.state = VoskState.DETECTING
+
+                    elif self.current_command.action.type == "change_state":
+                        logger.info(
+                            f"切换状态到: {self.current_command.action.new_state}"
+                        )
+                        self.state = self.current_command.action.new_state
+
+                    else:
+                        logger.warning(
+                            f"未找到匹配的动作或动作类型不支持: {matched_kw}"
+                        )
+
                 else:
                     logger.debug(f"未找到匹配的关键词动作: {self.buffer}")
 

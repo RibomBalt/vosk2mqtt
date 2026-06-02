@@ -1,6 +1,7 @@
 from pydantic import BaseModel
 from typing import Literal, Protocol, TypeVar
 import multiprocessing as mp
+from enum import Enum
 
 
 # ======================================
@@ -14,6 +15,8 @@ class VoskConfig(BaseModel):
     sample_rate: int = 16000
     device: int | str = 0
     detect_sound: str = "assets/detect.wav"  # 检测到关键词时播放的提示音文件路径
+    command_timeout: float = 10.0  # 在关键词动作状态下等待命令的最长时间，单位为秒
+    timeout_sound: str = "assets/detach.wav"  # 命令超
 
 
 class MQTTActionConfig(BaseModel):
@@ -23,15 +26,38 @@ class MQTTActionConfig(BaseModel):
     response: list[str] | None = (
         None  # 可选的响应文本列表，识别到关键词后会通过 TTS 播报
     )
+    sound: str | None = None  # 可选的提示音文件路径，识别到关键词后会播放
 
 
-ActionConfig = MQTTActionConfig  # 目前仅支持 MQTT 动作，后续可扩展
+class VoskState(str, Enum):
+    """状态机较简单，暂时不上设计模式
+    首先是检测关键词。然后必然进入关键词动作状态。根据动作选择特定分支，可能回到检测关键词状态，或者进入连续识别状态。连续识别状态结束后，回到检测关键词状态。
+    """
+
+    DETECTING = "detecting"
+    KEYWORD_ACTION = "keyword_action"
+    CONTINUOUS_RECOGNITION = "continuous_recognition"
+
+
+class ChangeStateActionConfig(BaseModel):
+    type: Literal["change_state"] = "change_state"
+    new_state: VoskState
+    response: list[str] | None = (
+        None  # 可选的响应文本列表，识别到关键词后会通过 TTS 播报
+    )
+    sound: str | None = None  # 可选的提示音文件路径，识别到关键词后会播放
+    # 这个动作不执行任何操作，主要用于测试和占位
+
+
+ActionConfig = (
+    MQTTActionConfig | ChangeStateActionConfig
+)  # 目前仅支持 MQTT 和 Dummy 动作，后续可扩展
 
 
 class KWSCommandConfig(BaseModel):
     type: Literal["kws"] = "kws"
     keywords: list[str]
-    action: MQTTActionConfig
+    action: ActionConfig
 
 
 class MQTTConfig(BaseModel):

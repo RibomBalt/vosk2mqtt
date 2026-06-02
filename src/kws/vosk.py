@@ -290,20 +290,36 @@ def main(
     )
     logger.info("[vosk调度线程] 开始监听麦克风音频，按 Ctrl+C 停止...")
     try:
+        config_timeout: float | None = None
         while True:
+            if config_timeout is not None and time.time() > config_timeout:
+                logger.debug("[vosk调度线程] 配置超时，返回空值指令")
+                if output_queue is not None:
+                    output_queue.put(
+                        VoskResultMessage(
+                            type="result", result=VoskResult(text="%%恢复待机模式%%")
+                        )
+                    )
+                config_timeout = None
+
             if input_queue is not None:
                 # 检查是否有停止信号
                 try:
                     msg = input_queue.get(block=False)
+
                     if msg.type == "stop":
                         logger.info("[vosk调度线程] 收到停止信号，退出监听")
                         recognizer.stop()
                         break
                     elif msg.type == "config":
                         recognizer.audio_queue.put(msg)  # 转发给识别进程
-                        pass
+                        if msg.timeout is not None:
+                            config_timeout = time.time() + msg.timeout
+                        else:
+                            config_timeout = None
                 except queue.Empty:
                     pass
+
             # read from audio stream buffer
             # TODO timeout参数可能是在这里设置的
             data = audio_stream.read(4000, exception_on_overflow=False)

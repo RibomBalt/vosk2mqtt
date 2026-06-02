@@ -13,6 +13,8 @@ model:
     sample_rate: 16000
     device: 0
     detect_sound: "assets/detect.wav"
+    command_timeout: 10.0
+    timeout_sound: "assets/detach.wav"
   
 
 command:
@@ -37,6 +39,15 @@ command:
       payload: "off"
       response: 
         - "好的，空调已关闭。"
+  
+  # TODO: 这个指令实际上是不应该被用户说出来的
+  - type: kws
+    keywords:
+      - "%%恢复待机模式%%"
+    action: 
+      type: change_state
+      new_state: detecting
+      sound: "assets/detach.wav"
 
 
 mqtt:
