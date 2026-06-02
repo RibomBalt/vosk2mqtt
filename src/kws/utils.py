@@ -128,6 +128,7 @@ class AsyncToSyncIterator[T]:
 
 
 DB_CACHE_PATH = APP_CONFIG.shelve_cache
+os.makedirs(os.path.dirname(DB_CACHE_PATH), exist_ok=True)
 
 
 def file_cache(db_path=DB_CACHE_PATH):
