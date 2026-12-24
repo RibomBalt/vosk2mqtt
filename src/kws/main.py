@@ -15,6 +15,7 @@ from .vosk import main as vosk_main
 from queue import Queue, Empty
 from enum import Enum
 from .mqtt import MQTTPublishThread
+from .season import current_season, season_label
 from pypinyin import lazy_pinyin, Style
 from functools import lru_cache
 from typing import Sequence
@@ -132,6 +133,25 @@ class VoskStateMachine:
                         # Shouldn't reach
                         # 理论上self.check_match保证了matched_kw一定在self.actions中，但这里还是加个保护
                         logger.warning(f"未找到匹配的命令配置: {matched_kw}")
+                        return
+
+                    action = self.current_command.action
+
+                    # 季节性限制：春分~秋分为夏季，其余为冬季，见 kws.season
+                    allowed_seasons = getattr(action, "seasons", None)
+                    if allowed_seasons and current_season() not in allowed_seasons:
+                        season = season_label(current_season())
+                        logger.info(
+                            f"当前为{season}，命令 {matched_kw} 不在允许季节 {allowed_seasons} 内，已拒绝"
+                        )
+                        TTSPlayThread(
+                            *(
+                                getattr(action, "season_denied_response", None)
+                                or [f"当前为{season}，不支持{matched_kw}。"]
+                            )
+                        ).start()
+                        self.state = VoskState.DETECTING
+                        return
 
                     # sound effects / tts response for matched command
                     if self.current_command.action.sound:

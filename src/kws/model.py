@@ -19,6 +19,13 @@ class VoskConfig(BaseModel):
     timeout_sound: str = "assets/detach.wav"  # 命令超
 
 
+class Season(str, Enum):
+    """北半球季节，以春分/秋分为界，见 kws.season"""
+
+    WINTER = "winter"  # 秋分 ~ 次年春分
+    SUMMER = "summer"  # 春分 ~ 秋分
+
+
 class MQTTActionConfig(BaseModel):
     type: Literal["mqtt"] = "mqtt"
     topic: str
@@ -27,6 +34,12 @@ class MQTTActionConfig(BaseModel):
         None  # 可选的响应文本列表，识别到关键词后会通过 TTS 播报
     )
     sound: str | None = None  # 可选的提示音文件路径，识别到关键词后会播放
+    seasons: list[Season] | None = (
+        None  # 允许执行的季节；None 表示不限季节
+    )
+    season_denied_response: list[str] | None = (
+        None  # 季节不符时通过 TTS 播报的提示，缺省为「当前为X季，不支持命令词。」
+    )
 
 
 class VoskState(str, Enum):

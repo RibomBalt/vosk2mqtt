@@ -26,6 +26,9 @@ command:
       type: mqtt
       topic: "ha/lehu/AC"
       payload: "on"
+      seasons: ["summer"]
+      season_denied_response:
+        - "当前为冬季，不支持开空调。"
       response: 
         - "好的，空调已打开。"
       
@@ -44,12 +47,32 @@ command:
     keywords: 
       - "开暖气"
       - "打开暖气"
+      - "开启暖气"
+      - "开暖风"
+      - "打开暖风"
     action: 
       type: mqtt
       topic: "ha/lehu/AC"
       payload: "heat"
+      seasons: ["winter"]
+      season_denied_response:
+        - "当前为夏季，不支持开暖气。"
       response: 
         - "好的，暖气已打开。"
+
+  - type: kws
+    keywords: 
+      - "关暖气"
+      - "关闭暖气"
+      - "关掉暖气"
+      - "关暖风"
+      - "关闭暖风"
+    action: 
+      type: mqtt
+      topic: "ha/lehu/AC"
+      payload: "off"
+      response: 
+        - "好的，暖气已关闭。"
   
   # TODO: 这个指令实际上是不应该被用户说出来的
   - type: kws
