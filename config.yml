@@ -39,6 +39,17 @@ command:
       payload: "off"
       response: 
         - "好的，空调已关闭。"
+
+  - type: kws
+    keywords: 
+      - "开暖气"
+      - "打开暖气"
+    action: 
+      type: mqtt
+      topic: "ha/lehu/AC"
+      payload: "heat"
+      response: 
+        - "好的，暖气已打开。"
   
   # TODO: 这个指令实际上是不应该被用户说出来的
   - type: kws
